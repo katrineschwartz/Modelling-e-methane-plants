@@ -3,10 +3,10 @@
 This project aims to model the dynamic start-up of a biomethanation unit together with the operation of the hydrogen suppling electrolyser
 
 It includes code for 4 different optimisation models
- -> Deterministic model
- -> DRO model
- -> Reformulated DRO model
- -> OOS model
+-> Deterministic model
+-> DRO model
+-> Reformulated DRO model
+-> OOS model
 
 OOS model is only relevant to analyse the bidding strategies from the DRO and reformulated model.
 Deterministic model is used to validate the modelling of the PtG plant
