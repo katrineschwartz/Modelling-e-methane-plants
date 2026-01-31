@@ -1,0 +1,249 @@
+import pyomo.environ as pyo
+from pyomo.common.timing import TicTocTimer
+import numpy as np
+import pandas as pd
+
+################# Model for linear relaxation of the hydrogen production (HYP-L)#################
+################# Same as model_op_HYP_L.py but for out-of-sample simulations, with fixed p   #################
+def model_OOS_template(config_dict,El,Me,Prices,p_fixed):
+
+    m = pyo.ConcreteModel() # Initialize optimization model
+    
+    #%%  Define sets
+    T = np.array([t for t in range(0, Prices['N_t'])]) # Sets with timesteps
+    T_delta = np.array([t for t in range(0, Prices['N_t']+max(Me['D_SU'])+1)]) # Sets with timesteps + extra
+    L = np.array([l for l in range(0, El['NL'])]) # Sets with linearization segments
+    S = np.array([s for s in range(0, Me['NS'])]) # Sets with startup levels
+    m.T = pyo.Set(initialize=T)
+    m.T_delta = pyo.Set(initialize= T_delta)
+    m.L = pyo.Set(initialize=L)# Set with linearization segments 
+    m.S = pyo.Set(initialize= S) # Set with start-up power profile
+
+    U = np.array([m for m in range(0, El['N_u'])]) # Sets with electrolyzer units
+    m.U = pyo.Set(initialize=U)
+
+    #%% Define the optimization variables
+    # Parameters
+    m.C = pyo.Param(m.T, initialize=p_fixed, mutable=True) # Fixed power bought from the market [MW]
+    m.lambda_p = pyo.Param( m.T, initialize={t: None for t in m.T},mutable=True, within=pyo.Any) # Electricity prices [EUR/MWh]
+    m.lambda_m = pyo.Param(m.T, initialize=Prices['pi_ch4']) # Methane prices [EUR/kg]
+    m.H = pyo.Param(initialize=Me['H']) # Hydrogen capacity [kg/h]
+    m.M = pyo.Param(initialize=Me['M']) # Big M 
+    m.P_el_min = pyo.Param(initialize=El['P_min']*El['El_cap']) # Minimum power input electrolyzer [MW]
+    m.P_el_max = pyo.Param(initialize=El['El_cap']) # Maximum power input electrolyzer [MW]
+    m.P_tot = pyo.Param(initialize=El['El_cap_tot']) # Total electrolyzer capacity [MW]
+    m.R = pyo.Param(initialize=Me['R']) # CH4 to H2 ratio [kg CH4/kg H2]
+    m.N = pyo.Param(initialize=config_dict['N']) # Conversion between hours and 15-min intervals
+    m.P_sb = pyo.Param(initialize=El['P_sb']*El['El_cap']) # Stand-by power electrolyzer [MW]
+    m.eta_SU = pyo.Param(initialize=Me['eta_SU'])
+    m.eta_reg = pyo.Param(initialize=Me['eta_reg'])
+    m.A = pyo.Param(m.L, initialize={l: El['a'][l] for l in range(El['NL'])}) # Slope of linearization segments
+    m.B = pyo.Param(m.L, initialize={l: El['b'][l] for l in range(El['NL'])}) # Intercept of linearization segments
+    m.D_SU = pyo.Param(m.S, initialize={s: Me['D_SU'][s] for s in m.S}) # Start-up duration [h]
+    m.SI_SU = pyo.Set( dimen=2, initialize=lambda m: ((s, i) for s in m.S for i in range(1, int(m.D_SU[s]) + 1)))
+    m.phi_SU = pyo.Param(m.SI_SU, initialize=lambda m, s, i: Me['P_SU'][s][i-1]) # Start-up power profile (fractions of nominal power)
+    m.D_DT = pyo.Param(m.S, initialize={s: Me['T_SU'][s+1] for s in m.S}) # Time-off required to reach each startup level [h]
+    m.D_0 = pyo.Param(initialize=Me['D0']) # Time off before t=1 [h]    
+
+
+    # Optimization variables for the electrolyzer units
+    m.c_el = pyo.Var(m.T*m.U, bounds = (0, m.P_el_max)) # power input in the electrolyzer unit u in hour t [MW]
+    m.m_h_u = pyo.Var(m.T*m.U, bounds = (0, None)) # hydorgen produced in the electrolyzer unit u in hour t  [kg/h]
+    m.m_h = pyo.Var(m.T, bounds = (0, None)) # Hydrogen for methanation [kg/h]
+    m.m_h_su = pyo.Var(m.T, bounds = (0, None)) # Hydrogen for methanation start-up [kg/h]
+    m.m_m = pyo.Var(m.T, bounds = (0, None)) # methane produced in the methanation unit u in hour t  [kg/h]
+    m.z_el = pyo.Var(m.T*m.U, bounds=(0,1), domain=pyo.Binary) # variable for electrolyzer on/off status
+
+    m.z_m = pyo.Var(m.T, bounds=(0, None), domain=pyo.Binary) # variable for methane production
+    m.y_SU = pyo.Var(m.T, bounds=(0, 1)) # variable for methane Start up
+    m.y_SD = pyo.Var(m.T, bounds=(0, 1) ) # variable for methane Shut down
+   
+    m.h = pyo.Var(m.T, bounds=(0, None)) # variable for methane in start up phase
+    m.o_SU = pyo.Var(m.T, bounds=(0, None)) # variable for methane in shut down phase
+    m.z_SU = pyo.Var(m.T_delta*m.L, bounds=(0, 1),domain=pyo.Binary) # variable for methane Start up type
+    m.o_h = pyo.Var(m.T, bounds=(0, None)) # Auxiliary variable for methane production (McCormick envelope)
+
+
+    #%%  Define the objective function
+    m.obj_val = pyo.Objective(expr = sum(m.lambda_p[t]*m.C[t] for t in m.T)*m.N -
+                            sum(m.lambda_m[t]*m.m_m[t] for t in m.T), sense=pyo.minimize)
+
+    #%%  Define optimization constraints
+
+    def cst_bal(m, t):
+        return (m.C[t] - sum(m.c_el[t,u] for u in m.U) 
+                - sum((1-m.z_el[t,u])*m.P_sb for u in m.U) == 0)
+    m.cst_bal = pyo.Constraint(m.T, rule=cst_bal)
+
+    ############# Eletrolyzer constraints ##################
+
+    def cst_c_el_lb_u(m,t,u):
+        return m.c_el[t,u]>=m.P_el_min*m.z_el[t,u]
+    m.cst_c_el_lb_u = pyo.Constraint(m.T*m.U, rule=cst_c_el_lb_u)
+    
+    def cst_c_el_ub_u(m,t,u):
+        return m.c_el[t,u]<=m.P_el_max*m.z_el[t,u]
+    m.cst_c_el_ub_u= pyo.Constraint(m.T*m.U, rule=cst_c_el_ub_u)
+    
+    
+    # Hydrogen production
+    def cst_h_prod(m, t, u, l):
+        return m.m_h_u[t,u] <= (m.c_el[t,u]*m.A[l]+m.z_el[t,u]*m.B[l])*m.N
+    m.cst_h_prod = pyo.Constraint(m.T*m.U*m.L, rule = cst_h_prod)
+
+    # Hydrogen for methanation
+    def cst_h2_methanation(m, t):
+        return sum(m.m_h_u[t,u] for u in m.U) == m.m_h[t] +  m.m_h_su[t]
+    m.cst_h2_methanation = pyo.Constraint(m.T, rule = cst_h2_methanation)
+
+    # Hydrogen for methanation start-up
+    def cst_h2_methanation_su(m, t):
+        return (m.m_h_su[t] == sum(sum(m.phi_SU[s,j]*m.H*m.z_SU[t-j+m.D_SU[s]+1,s] 
+                                       for j in range(1, int(m.D_SU[s]) + 1)) 
+                                       for s in m.S)*m.N)
+    m.cst_h2_methanation_su = pyo.Constraint(m.T, rule = cst_h2_methanation_su)
+    
+    # Methane production
+    def cst_ch4_prod(m, t):
+        return m.m_m[t] <= m.R*(m.o_h[t]*m.eta_reg + m.m_h_su[t]*m.eta_SU)
+    m.cst_ch4_prod = pyo.Constraint(m.T, rule = cst_ch4_prod)
+
+    # McCormick envelope to linearize the product of m_h and z_m
+    def cst_o_h_lb(m,t):
+        return m.o_h[t] >= 0
+    m.cst_o_h_lb = pyo.Constraint(m.T, rule = cst_o_h_lb)
+
+    def cst_o_h_dyn_lb(m,t):
+        return m.o_h[t] >= m.m_h[t] + m.H*(m.z_m[t]-1)
+    m.cst_o_h_dyn_lb = pyo.Constraint(m.T, rule = cst_o_h_dyn_lb) 
+
+    def cst_o_h_dyn_ub(m,t):
+        return m.o_h[t] <= m.m_h[t]
+    m.cst_o_h_dyn_ub = pyo.Constraint(m.T, rule = cst_o_h_dyn_ub)
+
+    def cst_o_h_ub(m,t):
+        return m.o_h[t] <= m.H*m.z_m[t]
+    m.cst_o_h_ub = pyo.Constraint(m.T, rule = cst_o_h_ub)
+
+    #Logical constraints for methane production
+    def cst_ch4_logic_1(m, t):
+        if t == m.T[1]:
+            if m.D_0 > 0:
+                return m.z_m[t] == m.z_SU[t,0]
+            else: # If D0 = 0, the plant can be online at t=1
+                return pyo.Constraint.Skip
+        else:
+            return m.z_m[t]-m.z_m[t-1]==m.y_SU[t]-m.y_SD[t]
+    m.cst_ch4_logic_1 = pyo.Constraint(m.T, rule = cst_ch4_logic_1)
+
+    # McCormick Theta_SU constraints
+    def cst_o_SU_lb(m,t):
+        return m.o_SU[t] >= 0
+    m.cst_o_SU_lb = pyo.Constraint(m.T, rule = cst_o_SU_lb)
+
+    def cst_o_SU_dyn_lb(m,t):
+        return m.o_SU[t] >= (m.M+m.D_0)*m.z_m[t]+m.h[t]-(m.M+m.D_0)
+    m.cst_o_SU_dyn_lb = pyo.Constraint(m.T, rule = cst_o_SU_dyn_lb)
+
+    def cst_o_SU_ub(m,t):
+        return m.o_SU[t] <= (m.M+m.D_0)*m.z_m[t]
+    m.cst_o_SU_ub = pyo.Constraint(m.T, rule = cst_o_SU_ub)
+
+    def cst_o_SU_dyn_ub(m,t):
+        return m.o_SU[t] <= m.h[t]
+    m.cst_o_SU_dyn_ub = pyo.Constraint(m.T, rule = cst_o_SU_dyn_ub)
+
+    def cst_h_logic(m,t):
+        if t == m.T[1]:
+            return m.h[t] == m.D_0
+        else:
+            return m.h[t] == m.h[t-1] - m.o_SU[t-1] + 1 - m.z_m[t-1]
+    m.cst_h_logic = pyo.Constraint(m.T, rule = cst_h_logic)
+
+    def cst_ch4_dyn_ramp_up_1(m,t,s):
+        return m.h[t] <= m.D_DT[s] + (m.M+m.D_0)*(1-m.z_SU[t,s])
+    m.constraint_dyn_ramp_up_1 = pyo.Constraint(m.T, m.S, rule = cst_ch4_dyn_ramp_up_1)
+
+    def cst_ch4_dyn_ramp_up_2(m,t):
+        return sum(m.z_SU[t,s] for s in range(0,Me['NS'])) == m.y_SU[t]
+    m.constraint_dyn_ramp_up_2 = pyo.Constraint(m.T, rule = cst_ch4_dyn_ramp_up_2)
+
+    def cst_ch4_dyn_ramp_up_3(m,t,s):
+        if t < m.T[m.D_SU[s]+1]:
+            return m.z_SU[t,s] == 0
+        else:
+            return pyo.Constraint.Skip
+    m.constraint_dyn_ramp_up_3 = pyo.Constraint(m.T, m.S, rule = cst_ch4_dyn_ramp_up_3)   
+
+    ## Logical constraints for startup and shutdown
+    def cst_y_sd_logic(m,t):
+        return m.y_SD[t] <= 1 - m.z_m[t]
+    m.cst_y_sd_logic = pyo.Constraint(m.T, rule = cst_y_sd_logic)
+
+    def cst_y_su_logic(m,t):
+        return m.y_SU[t] <= m.z_m[t]
+    m.cst_y_su_logic = pyo.Constraint(m.T, rule = cst_y_su_logic)
+
+    def cst_z_SU_logic(m,t,s):
+        if t < m.D_SU[s]:
+            return pyo.Constraint.Skip
+        elif m.D_SU[s] == 0:
+            return pyo.Constraint.Skip
+        else:
+            return sum(sum(m.z_SU[ti,si] for ti in range(t-m.D_SU[s],t)) for si in range(1,s+1)) <= 1
+    m.cst_z_SU_logic = pyo.Constraint(m.T, m.S, rule = cst_z_SU_logic)
+
+    #Minimum production for methanation
+    def cst_ch4_prod_lb(m, t):
+        return m.m_h[t] >= m.z_m[t]*0.1
+    m.cst_ch4_prod_lb = pyo.Constraint(m.T, rule = cst_ch4_prod_lb)
+
+    ############# End of constraints ##################
+    return m
+
+def model_OOS(m,config_dict,El,Me,Prices,p_fixed):
+
+    timer = TicTocTimer()
+    timer.tic() # Start timer
+    
+    solver = config_dict['solver'] # Choose solver
+    
+    m.C.store_values({t: p_fixed[t] for t in m.T})
+    m.lambda_p.store_values({t: Prices['pi_e'][t] for t in m.T})
+    # Define solver
+    Solver = pyo.SolverFactory(solver)
+    if solver == 'gurobi':
+        Solver.options['threads'] = config_dict['threads']
+
+    SolverResults = Solver.solve(m, tee=True)
+    SolverResults.write()
+
+    obj_val = m.obj_val()
+    
+    lambda_p=np.atleast_2d(np.array([Prices['pi_e']])).T
+    #P_w=np.atleast_2d(np.array([Wind['P_w']])).T
+    c_el =  np.atleast_2d(np.array([sum(m.c_el[t,u].value for u in m.U) for t in m.T])).T
+    p_u = np.atleast_2d(np.array([p_fixed[t] for t in m.T])).T
+    m_h_u = np.reshape(np.array([m.m_h_u[t,u].value for t in m.T for u in m.U]), (Prices['N_t'],El['N_u']))
+    m_h = np.atleast_2d(np.array([m.m_h[t].value for t in m.T])).T
+    m_h_su = np.atleast_2d(np.array([m.m_h_su[t].value for t in m.T])).T
+
+    m_m =  np.atleast_2d(np.array([m.m_m[t].value for t in m.T])).T
+    
+    c_el_u = np.reshape(np.array([m.c_el[t,u].value for t in m.T for u in m.U]), (Prices['N_t'],El['N_u']))
+ 
+    h_t = np.atleast_2d(np.array([m.h[t].value for t in m.T])).T
+    o_SU_t = np.atleast_2d(np.array([m.o_SU[t].value for t in m.T])).T
+    z_SU = np.reshape(np.array([m.z_SU[t,s].value for t in m.T for s in m.S]), (Prices['N_t'],Me['NS']))
+    z_m_t = np.atleast_2d(np.array([m.z_m[t].value for t in m.T])).T
+    y_SU_t = np.atleast_2d(np.array([m.y_SU[t].value for t in m.T])).T
+    y_SD_t = np.atleast_2d(np.array([m.y_SD[t].value for t in m.T])).T
+    z_el = np.reshape(np.array([m.z_el[t,u].value for t in m.T for u in m.U ]), (Prices['N_t'],El['N_u']))
+
+    df = pd.DataFrame(np.concatenate((lambda_p, p_u, c_el, m_h_u, m_h_su, m_m,m_h, c_el_u, z_el, h_t, o_SU_t, z_m_t,y_SU_t,y_SD_t,z_SU), axis=1),
+                  columns =['lambda_p','p_u','c_el']+['m_h_u']*El['N_u']+['m_h_su']+['m_m', 'm_h']+['c_el_u']*El['N_u']+[f'z_el_{u}' for u in range(El['N_u'])]+['h_t']+['o_SU_t']+['z_m']+['y_SU_t']+['y_SD_t']+[f'z_SU_{s}' for s in range(Me['NS'])])
+
+    comp_time =timer.toc()# Stop timer
+
+    return -obj_val, comp_time, df
+# %%
