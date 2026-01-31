@@ -142,22 +142,21 @@ def initialize_electrolyzer(El, config_dict):
     El.update({'Area': AA })
     El.update({'eta_full_load': eta(i_max,T_op,Pr,AA)})
 
-    if config_dict["eff_type"]== 2:  # HYP-L
-        i_val = find_i_from_p(El["p_val"],AA,T_op) # Calculate the corresponding current densities
-        N_p=len(El["p_val"]) # Number of piecewise discretization points
-        N_s = N_p - 1 # Number of discretization segments
-        El.update({'N_p': N_p }), El.update({'NL': N_s })
-        
-        # Calculate coefficients
-        a=np.zeros(N_s)
-        b=np.zeros(N_s)
-        
-        for jj in range(0, N_s):
-            x=np.concatenate((np.array([El["p_val"][jj]]),np.array([El["p_val"][jj+1]])))
-            y=np.concatenate((np.array([h_prod(i_val[jj],T_op,Pr,AA)]),np.array([h_prod(i_val[jj+1],T_op,Pr,AA)])))
-            b[jj], a[jj] = lin_coeff(x,y)
-        Q_0 = 0
-        Q_1 = 0
+    i_val = find_i_from_p(El["p_val"],AA,T_op) # Calculate the corresponding current densities
+    N_p=len(El["p_val"]) # Number of piecewise discretization points
+    N_s = N_p - 1 # Number of discretization segments
+    El.update({'N_p': N_p }), El.update({'NL': N_s })
+    
+    # Calculate coefficients
+    a=np.zeros(N_s)
+    b=np.zeros(N_s)
+    
+    for jj in range(0, N_s):
+        x=np.concatenate((np.array([El["p_val"][jj]]),np.array([El["p_val"][jj+1]])))
+        y=np.concatenate((np.array([h_prod(i_val[jj],T_op,Pr,AA)]),np.array([h_prod(i_val[jj+1],T_op,Pr,AA)])))
+        b[jj], a[jj] = lin_coeff(x,y)
+    Q_0 = 0
+    Q_1 = 0
                 
     
     El.update({'a': a}), El.update({'b': b}), El.update({'Q_0': Q_0}), El.update({'Q_1': Q_1})
@@ -202,26 +201,27 @@ def plot_el_curves(El, config_dict):
     plt.grid()
     plt.xlim([El["P_min"]*El["El_cap"], El["El_cap"]])
         
-    if config_dict["eff_type"]==2: #HYP_L  
-        N_pw=len(El["p_val"]) # Number of piecewise discretization points
-        N_s = N_pw - 1 # Number of discretization segments
-
-        # Approximated hydorgen production
-        for jj in range(0, N_s):
-            x=np.concatenate((np.array([El["P_min"]*El["El_cap"]]),np.array([El["El_cap"]])))
-            # Plot hydrogen production in each segment
-            plt.figure(fig_prod)
-            plt.plot(x, (El["b"][jj]+El["a"][jj]*x), color='red', linewidth=1, label='Approximated curve', markersize=10)  
-            plt.scatter(El['p_val'][jj], (El["b"][jj]+El["a"][jj]*El['p_val'][jj]), c= 'black') 
-
-        plt.legend(['Nonlinear curve', 'Approximated curve'])
-        # Approximated efficiency curve
-        for jj in range(0, N_s):
-            p_vec=np.linspace(El["p_val"][jj],El["p_val"][jj+1])
-            plt.figure(fig_eff)
-            plt.plot(p_vec, (El["a"][jj]+El["b"][jj]/(p_vec)), color='red', linewidth=1, label='Approximated curve', linestyle='--', dashes=(1, 1)) 
-        plt.legend(['Nonlinear curve', 'Approximated curve'])
     
+    N_pw=len(El["p_val"]) # Number of piecewise discretization points
+    N_s = N_pw - 1 # Number of discretization segments
+
+    # Approximated hydorgen production
+    for jj in range(0, N_s):
+        x=np.concatenate((np.array([El["P_min"]*El["El_cap"]]),np.array([El["El_cap"]])))
+        # Plot hydrogen production in each segment
+        plt.figure(fig_prod)
+        plt.plot(x, (El["b"][jj]+El["a"][jj]*x), color='red', linewidth=1, label='Approximated curve', markersize=10)  
+        plt.scatter(El['p_val'][jj], (El["b"][jj]+El["a"][jj]*El['p_val'][jj]), c= 'black') 
+
+    plt.legend(['Nonlinear curve', 'Approximated curve'])
+    # Approximated efficiency curve
+    for jj in range(0, N_s):
+        p_vec=np.linspace(El["p_val"][jj],El["p_val"][jj+1])
+        plt.figure(fig_eff)
+        plt.plot(p_vec, (El["a"][jj]+El["b"][jj]/(p_vec)), color='red', linewidth=1, label='Approximated curve', linestyle='--', dashes=(1, 1)) 
+    plt.legend(['Nonlinear curve', 'Approximated curve'])
+    
+    return None
 
 
 

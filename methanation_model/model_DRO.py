@@ -41,7 +41,7 @@ def model_DRO(config_dict,El,Me,Prices):
     m.P_el_max = pyo.Param(initialize=El['El_cap']) # Maximum power input electrolyzer [MW]
     m.P_tot = pyo.Param(initialize=El['El_cap_tot']) # Total electrolyzer capacity [MW]
     m.R = pyo.Param(initialize=Me['R']) # CH4 to H2 ratio [kg CH4/kg H2]
-    m.N = pyo.Param(initialize=config_dict['N']) # Conversion between hours and 15-min intervals
+    m.N = pyo.Param(initialize=1/4) # Conversion between hours and 15-min intervals
     m.P_sb = pyo.Param(initialize=El['P_sb']*El['El_cap']) # Stand-by power electrolyzer [MW]
     m.eta_SU = pyo.Param(initialize=Me['eta_SU'])
     m.eta_reg = pyo.Param(initialize=Me['eta_reg'])
@@ -51,7 +51,7 @@ def model_DRO(config_dict,El,Me,Prices):
     m.SI_SU = pyo.Set( dimen=2, initialize=lambda m: ((s, i) for s in m.S for i in range(1, int(m.D_SU[s]) + 1)))
     m.phi_SU = pyo.Param(m.SI_SU, initialize=lambda m, s, i: Me['P_SU'][s][i-1]) # Start-up power profile (fractions of nominal power)
     m.D_DT = pyo.Param(m.S, initialize={s: Me['T_SU'][s+1] for s in m.S}) # Time-off required to reach each startup level [h]
-    m.D_0 = pyo.Param(initialize=Me['D0']) # Time off before t=1 [h]
+    m.D_0 = pyo.Param(initialize=config_dict['D0']) # Time off before t=1 [h]
     m.Nr_i = pyo.Param(initialize=config_dict['N_scenarios']) # Number of scenarios 
     #%% Define the optimization variables
     

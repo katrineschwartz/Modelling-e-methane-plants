@@ -5,18 +5,17 @@ import components, input_data, run_model, results, functions
 
 # %% Define config
 config_dict = {
-    "market_type": "spot",
-    "eff_type": 2,
-    "scenario": 0, #Price scenario for deterministic model
+    "price_scenario": 0, #Price scenario for deterministic model [0:200]
     'solver':'gurobi', # choose solver (gurobi)
     'print_model': 0, # control model printing
     'threads': 0, # number of threads for solver (0: use default)
     'model': 'reformulated', # 'deterministic' or 'DRO' or 'reformulated'
-    'N': 1/4, # Hour to quater conversion factor
     'epsilon':0.1,    #radius of ambiguity set
     'N_scenarios':5, #number of scenarios for stochastic programming
-    'N_folds':4, #number of folds for data-driven DRO
-    'fold':0   #Chosen fold [0:4]
+    'N_folds':4, #number of folds for cross-validation, changes to number of folds may require adjustment in results.py
+    'fold':2,   #Chosen fold [0:4]
+    'crt': 40, # E-methane certificate price [EUR/MWh]
+    'D0': 0 # Time off before t=1 [h]
 }
 
 # %% Time horizon
@@ -46,7 +45,6 @@ Me = {'R': 1.989459325, # CH4 to H2 ratio [kg CH4/kg H2]
       'D_SU': [0,1*4,3*4], # Start-up duration [h]
       'T_SU': [0,5*4,12*4,1000], # Time-off required to reach each startup level [h]
       'P_SU': [[],[1/3,1/3,1/3,1/3],[1/6,1/6,1/6,1/6,1/6,1/6,1/6,1/6,1/6,1/6,1/6,1/6]], # Start-up power profile (fractions of nominal power)
-      'D0': 0, # Time off before t=1 [h]
     }
 Me.update({'M':N_t}) # Big M for unit commitment constraints
  
@@ -65,8 +63,6 @@ components.initialize_electrolyzer(El,config_dict) # Initialize electrolyzer (ap
 H = min([2*(El_cap*El['a'][s]+El['b'][s]) for s in range(El['NL'])])# Maximum hydrogen production capacity [kg/h]
 Me.update({'H': H})
 
-
-e_methane_CP = 40 # E-methane certificate price [EUR/MWh] 9.5
 pi_ch4_mwh = input_data.data_pi_ch4(N_t) # Price of methane [EUR/MWh]
 
 # Calculate price of methane in EUR/kg
@@ -74,12 +70,12 @@ NCV_ch4 = 50 # Net calorific value of methane [MJ/kg]
 NCV_ch4_MWh = NCV_ch4/3600 # MJ/kg to MWh/kg
 
 #update gas price data
-pi_ch4 = (pi_ch4_mwh+e_methane_CP)*NCV_ch4_MWh # Price of methane [EUR/kg]
+pi_ch4 = (pi_ch4_mwh+config_dict['crt'])*NCV_ch4_MWh # Price of methane [EUR/kg]
 
 #import simulated electricity price scenarios
 simulations = pd.read_csv('simulations.csv') 
 simulations = simulations.iloc[:,:config_dict['N_scenarios']*config_dict['N_folds']]
-pi_e = simulations.iloc[:, 0].values # Electricity prices [EUR/MWh]
+pi_e = simulations.iloc[:, config_dict['price_scenario']].values # Electricity prices [EUR/MWh]
 Prices = {'pi_e': pi_e, # Electricity prices [EUR/MWh]
           'N_t':len(pi_e), # Number of hourly timesteps
           'pi_ch4': pi_ch4, # Price of methane [EUR/kg]
@@ -127,7 +123,7 @@ if __name__ == "__main__":
             profit_OOS.append(obj_val_scenario)
 
 
-        File_name= f"methanation_model/Results/{config_dict['model']}_eps{config_dict['epsilon']}_scen{config_dict['N_scenarios']}_fold{config_dict['fold']}_crt{e_methane_CP}_"
+        File_name= f"methanation_model/Results/{config_dict['model']}_eps{config_dict['epsilon']}_scen{config_dict['N_scenarios']}_fold{config_dict['fold']}_crt{config_dict['crt']}_"
 
         pd.DataFrame(bids).to_csv(File_name + "bids.csv", index=False,sep=';')
         pd.DataFrame(profit_OOS,columns=["OOS Profit"]).to_csv(File_name + "profits_OOS.csv", index=False,sep=';')
@@ -139,7 +135,7 @@ def OOS_plotting(scenario, fold, eps):
     #Plots the production schedule for a given OSS realisation, fold, and epsilon
 
     # Import bids for the corresponding scenario, fold, and epsilon
-    File_name = f"methanation_model/Results/DRO_eps{eps}_scen15_fold{fold}_crt40_bids.csv"
+    File_name = f"methanation_model/Results/DRO_eps{eps}_scen{scenario}_fold{fold}_crt{config_dict['crt']}_bids.csv"
     bids = pd.read_csv(File_name,delimiter=';')
     
     # Read out-of-sample simulations

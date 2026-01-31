@@ -16,8 +16,15 @@ The models are run upon price scenarios and gas price data.
 The electrolyser modelling is based on a framework crated by Raheli et al. (2023) DOI: https://doi.org/10.1016/j.compchemeng.2023.108450 
 
 # Running the models
-The models can be run in main.py
+The models can be run in main.py 
+
 Here the different confirguration settings can be changes accordingly
+* Number of scenarios
+* Chosen fold
+* Certificate price
+* Model type (DRO, reformulated, deterministic)
+* Ambiguity radius
+* D0 -> Duration of downtime prior to t=0
 
 # Displaying results
 The project also includes simple result visualizations, which can be found in results.py, and can be run using main_results.py aslong as the required result files are created.
